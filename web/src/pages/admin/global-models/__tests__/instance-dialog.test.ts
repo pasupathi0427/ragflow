@@ -1,4 +1,4 @@
-import { toRequestModelType } from '../constants';
+import { toRequestModelType, toStoredModelType } from '../constants';
 import { toModelInputs } from '../instance-dialog';
 
 jest.mock('../hooks', () => ({
@@ -9,15 +9,15 @@ jest.mock('../hooks', () => ({
 describe('toModelInputs', () => {
   it('sends the type names model verification understands', () => {
     const inputs = toModelInputs([
-      { key: 1, name: ' qwen3-vl ', types: ['image2text'], maxTokens: 8192 },
+      { key: 1, name: ' qwen3-vl ', types: ['vlm'], maxTokens: 8192 },
       { key: 2, name: 'whisper', types: ['speech2text'], maxTokens: 0 },
-      { key: 3, name: 'gpt', types: ['chat', 'image2text'], maxTokens: 4096 },
+      { key: 3, name: 'gpt', types: ['chat', 'vlm'], maxTokens: 4096 },
     ]);
 
     expect(inputs).toEqual([
-      { model_name: 'qwen3-vl', model_type: ['vision'], max_tokens: 8192 },
+      { model_name: 'qwen3-vl', model_type: ['vlm'], max_tokens: 8192 },
       { model_name: 'whisper', model_type: ['asr'], max_tokens: 0 },
-      { model_name: 'gpt', model_type: ['chat', 'vision'], max_tokens: 4096 },
+      { model_name: 'gpt', model_type: ['chat', 'vlm'], max_tokens: 4096 },
     ]);
   });
 
@@ -28,6 +28,15 @@ describe('toModelInputs', () => {
         { key: 2, name: 'm', types: [], maxTokens: 1 },
       ]),
     ).toEqual([]);
+  });
+});
+
+describe('toStoredModelType', () => {
+  it('maps the server spellings to the page names', () => {
+    expect(toStoredModelType('asr')).toBe('speech2text');
+    expect(toStoredModelType('vision')).toBe('vlm');
+    expect(toStoredModelType('image2text')).toBe('vlm');
+    expect(toStoredModelType('chat')).toBe('chat');
   });
 });
 

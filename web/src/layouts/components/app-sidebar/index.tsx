@@ -1,30 +1,39 @@
 import { SidebarHeader } from '@/components/sidebar-header';
 import { Button } from '@/components/ui/button';
 import { Separator } from '@/components/ui/separator';
-import { EnterpriseHeaderUpgradeBadge } from '@/ee/layouts/components/header-enterprise';
+import { EnterpriseSidebarTenantSwitcher } from '@/ee/layouts/components/header-enterprise';
+import { OrganizationNavGroup } from '@/ee/layouts/components/app-sidebar/organization-nav-group';
+import { useVisibleNavItems } from '@/ee/hooks/use-visible-nav-items';
 import { useAccessFeatureFilter } from '@/hooks/use-access-profile-request';
 import { useAgentSidebarCollapse } from '@/hooks/use-agent-sidebar-collapse';
 import { useChatSidebarCollapse } from '@/hooks/use-chat-sidebar-collapse';
 import { useCompilationTemplateSidebarCollapse } from '@/hooks/use-compilation-template-sidebar-collapse';
 import { useDatasetSidebarCollapse } from '@/hooks/use-dataset-sidebar-collapse';
+import { useFilesSidebarCollapse } from '@/hooks/use-files-sidebar-collapse';
+import { useMemorySidebarCollapse } from '@/hooks/use-memory-sidebar-collapse';
+import { useSearchSidebarCollapse } from '@/hooks/use-search-sidebar-collapse';
 import { cn } from '@/lib/utils';
 import { Routes } from '@/routes';
-import { LucideChevronRight, LucidePanelLeftOpen } from 'lucide-react';
+import { LucidePanelLeftOpen } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { Link, useLocation } from 'react-router';
-import { IntegrationsNavGroup, NavItemLink } from './nav-item';
-import { matchesPath, NavItems } from './navigation';
 import { getNavItemAccessFeature } from './access-features';
+import { IntegrationsNavGroup, NavItemLink } from './nav-item';
+import { matchesPath, NavItemKey, NavItems } from './navigation';
 import { useSidebarCollapse } from './use-sidebar-collapse';
 import { UserFooter } from './user-footer';
 
 function AppSidebarContent() {
   const { t } = useTranslation();
-  const { collapsed, toggleCollapsed } = useSidebarCollapse();
+  const { collapsed } = useSidebarCollapse();
   const {
     collapsed: datasetSidebarCollapsed,
     toggleCollapsed: toggleDatasetSidebar,
   } = useDatasetSidebarCollapse();
+  const {
+    collapsed: filesSidebarCollapsed,
+    toggleCollapsed: toggleFilesSidebar,
+  } = useFilesSidebarCollapse();
   const {
     collapsed: agentSidebarCollapsed,
     toggleCollapsed: toggleAgentSidebar,
@@ -34,38 +43,68 @@ function AppSidebarContent() {
     toggleCollapsed: toggleChatSidebar,
   } = useChatSidebarCollapse();
   const {
+    collapsed: searchSidebarCollapsed,
+    toggleCollapsed: toggleSearchSidebar,
+  } = useSearchSidebarCollapse();
+  const {
     collapsed: compilationTemplateSidebarCollapsed,
     toggleCollapsed: toggleCompilationTemplateSidebar,
   } = useCompilationTemplateSidebarCollapse();
+  const {
+    collapsed: memorySidebarCollapsed,
+    toggleCollapsed: toggleMemorySidebar,
+  } = useMemorySidebarCollapse();
   const { pathname } = useLocation();
-  const navItems = useAccessFeatureFilter(NavItems, getNavItemAccessFeature);
+  const roleVisibleNavItems = useVisibleNavItems(NavItems);
+  const visibleNavItems = useAccessFeatureFilter(
+    roleVisibleNavItems,
+    getNavItemAccessFeature,
+  );
+  const primaryNavItems = visibleNavItems.filter(
+    (item) => item.key !== NavItemKey.Team,
+  );
+  const teamNavItems = visibleNavItems.filter(
+    (item) => item.key === NavItemKey.Team,
+  );
 
-  const activeSecondarySidebar = [
-    {
-      route: Routes.DatasetBase,
-      collapsed: datasetSidebarCollapsed,
-      onExpand: toggleDatasetSidebar,
-    },
-    {
-      route: Routes.Agent,
-      collapsed: agentSidebarCollapsed,
-      onExpand: toggleAgentSidebar,
-    },
-    {
-      route: Routes.Chat,
-      collapsed: chatSidebarCollapsed,
-      onExpand: toggleChatSidebar,
-    },
-    {
-      route: Routes.CompilationTemplatesEditNext,
-      collapsed: compilationTemplateSidebarCollapsed,
-      onExpand: toggleCompilationTemplateSidebar,
-    },
-    {
-      route: Routes.Memory,
-      collapsed: false,
-    },
-  ].find((sidebar) => matchesPath(pathname, sidebar.route));
+  const activeSecondarySidebar =
+    pathname === Routes.Files
+      ? {
+          collapsed: filesSidebarCollapsed,
+          onExpand: toggleFilesSidebar,
+        }
+      : [
+          {
+            route: Routes.DatasetBase,
+            collapsed: datasetSidebarCollapsed,
+            onExpand: toggleDatasetSidebar,
+          },
+          {
+            route: Routes.Agent,
+            collapsed: agentSidebarCollapsed,
+            onExpand: toggleAgentSidebar,
+          },
+          {
+            route: Routes.Chat,
+            collapsed: chatSidebarCollapsed,
+            onExpand: toggleChatSidebar,
+          },
+          {
+            route: Routes.Search,
+            collapsed: searchSidebarCollapsed,
+            onExpand: toggleSearchSidebar,
+          },
+          {
+            route: Routes.CompilationTemplatesEditNext,
+            collapsed: compilationTemplateSidebarCollapsed,
+            onExpand: toggleCompilationTemplateSidebar,
+          },
+          {
+            route: Routes.Memory,
+            collapsed: memorySidebarCollapsed,
+            onExpand: toggleMemorySidebar,
+          },
+        ].find((sidebar) => matchesPath(pathname, sidebar.route));
   const collapsedSecondarySidebar = activeSecondarySidebar?.collapsed
     ? activeSecondarySidebar
     : undefined;
@@ -73,7 +112,7 @@ function AppSidebarContent() {
   return (
     <aside
       className={cn(
-        'flex h-full w-16 shrink-0 flex-col overflow-hidden bg-bg-base transition-[width]',
+        'flex h-full w-16 shrink-0 flex-col overflow-hidden bg-bg-base transition-[width] duration-300 ease-in-out',
         !collapsed && 'md:w-60',
         collapsed && activeSecondarySidebar && 'border-r border-border-button',
       )}
@@ -96,11 +135,18 @@ function AppSidebarContent() {
             <img
               src="/logo.svg"
               alt="RAGFlow logo"
-              className={cn('size-8', { 'size-5': collapsed })}
+              className={cn(
+                'size-8 transition-[width,height] duration-300 ease-in-out',
+                { 'size-5': collapsed },
+              )}
             />
           </Link>
         )}
-        {!collapsed && <EnterpriseHeaderUpgradeBadge />}
+        {!collapsed && (
+          <div className="hidden w-36 shrink-0 md:block">
+            <EnterpriseSidebarTenantSwitcher />
+          </div>
+        )}
         {collapsedSecondarySidebar && (
           <div
             className={cn(
@@ -121,9 +167,9 @@ function AppSidebarContent() {
         )}
       </SidebarHeader>
 
-      <nav className="min-h-0 flex-1 overflow-y-auto px-2 py-3 md:px-3">
-        <ul className="flex flex-col gap-1">
-          {navItems.map((item) => (
+      <nav className="min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto px-2 py-3 md:px-3">
+        <ul className="flex min-w-0 flex-col gap-1">
+          {primaryNavItems.map((item) => (
             <li key={item.key}>
               <NavItemLink item={item} />
             </li>
@@ -134,24 +180,16 @@ function AppSidebarContent() {
           <li>
             <IntegrationsNavGroup />
           </li>
+          <OrganizationNavGroup />
+          {teamNavItems.map((item) => (
+            <li key={item.key}>
+              <NavItemLink item={item} />
+            </li>
+          ))}
         </ul>
       </nav>
 
       <UserFooter />
-
-      {collapsed && (
-        <div className="flex shrink-0 justify-center pb-3 max-md:hidden">
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            aria-label={t('sidebar.expandSidebar')}
-            title={t('sidebar.expandSidebar')}
-            onClick={toggleCollapsed}
-          >
-            <LucideChevronRight className="size-4" />
-          </Button>
-        </div>
-      )}
     </aside>
   );
 }

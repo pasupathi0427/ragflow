@@ -15,7 +15,11 @@ import {
 } from '@/interfaces/database/global-model';
 import { useCallback, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { GlobalModelTypeKey, GlobalModelTypes } from './constants';
+import {
+  GlobalModelTypeKey,
+  GlobalModelTypes,
+  toStoredModelType,
+} from './constants';
 import { useFetchGlobalDefaults, useSetGlobalDefaults } from './hooks';
 
 // Select needs a non-empty value for the "no default" choice.
@@ -79,7 +83,7 @@ export function DefaultsCard({ providers }: { providers: IGlobalProvider[] }) {
         for (const model of instance.models) {
           if (model.status !== GlobalModelStatus.Active) continue;
           for (const type of model.model_types) {
-            (options[type] ??= []).push({
+            (options[toStoredModelType(type)] ??= []).push({
               id: model.id,
               label: `${model.model_name} (${provider.provider_name} / ${instance.instance_name})`,
             });

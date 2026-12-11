@@ -64,7 +64,7 @@ func NewUserTenantService() *UserTenantService {
 	}
 }
 
-// TenantInfoResponse contains the current tenant and membership settings.
+// TenantInfoResponse contains the current tenant and effective model defaults.
 type TenantInfoResponse struct {
 	TenantID  string  `json:"tenant_id"`
 	Name      *string `json:"name,omitempty"`
@@ -78,7 +78,7 @@ type TenantInfoResponse struct {
 	Role      string  `json:"role"`
 }
 
-// GetCurrentTenantInfo returns the active tenant with the user's membership settings.
+// GetCurrentTenantInfo returns the active tenant with the user's configured model selections.
 func (s *UserTenantService) GetCurrentTenantInfo(ctx context.Context) (*TenantInfoResponse, error) {
 	userID := permission.UserIDFromContext(ctx)
 	tenantID, err := requireCurrentTenantID(ctx)
@@ -93,25 +93,19 @@ func (s *UserTenantService) GetCurrentTenantInfo(ctx context.Context) (*TenantIn
 	if err != nil {
 		return nil, err
 	}
+	modelRefs := userDefaultModelReferences(membership)
 	return &TenantInfoResponse{
 		TenantID:  tenant.ID,
 		Name:      tenant.Name,
-		LLMID:     preferredModelID(membership.TenantLLMID, membership.LLMID),
-		EmbDID:    preferredModelID(membership.TenantEmbdID, membership.EmbdID),
-		RerankID:  preferredModelID(membership.TenantRerankID, membership.RerankID),
-		ASRID:     preferredModelID(membership.TenantASRID, membership.ASRID),
-		Img2TxtID: preferredModelID(membership.TenantImg2TxtID, membership.Img2TxtID),
-		TTSID:     preferredModelID(membership.TenantTTSID, ptrStringValue(membership.TTSID)),
+		LLMID:     modelRefs[entity.ModelTypeChat],
+		EmbDID:    modelRefs[entity.ModelTypeEmbedding],
+		RerankID:  modelRefs[entity.ModelTypeRerank],
+		ASRID:     modelRefs[entity.ModelTypeSpeech2Text],
+		Img2TxtID: modelRefs[entity.ModelTypeImage2Text],
+		TTSID:     modelRefs[entity.ModelTypeTTS],
 		ParserIDs: tenant.ParserIDs,
 		Role:      membership.Role,
 	}, nil
-}
-
-func preferredModelID(tenantModelID *string, legacyModelID string) string {
-	if tenantModelID != nil && strings.TrimSpace(*tenantModelID) != "" {
-		return *tenantModelID
-	}
-	return legacyModelID
 }
 
 // UserTenantRelation represents a user-tenant relationship response.
@@ -141,7 +135,7 @@ func (s *UserTenantService) GetUserTenantRelationByUserIDWithContext(ctx context
 	return result, nil
 }
 
-var defaultModelTypeNames = [...]string{"chat", "embedding", "rerank", "asr", "vision", "tts", "ocr", "decision"}
+var defaultModelTypeNames = [...]string{"chat", "embedding", "rerank", "asr", "vlm", "tts", "ocr", "decision", "scoring"}
 
 // SetModelSettings validates and updates default models on the user's active tenant membership.
 func (s *UserTenantService) SetModelSettings(ctx context.Context, req *SetModelSettingsRequest) (common.ErrorCode, error) {
@@ -235,6 +229,25 @@ func (s *UserTenantService) SetModelSettings(ctx context.Context, req *SetModelS
 		if info == nil {
 			return common.CodeArgumentError, fmt.Errorf("model %q is unavailable", modelRef)
 		}
+		if groupID, isGroupRef := common.ParseGroupModelRef(modelRef); isGroupRef {
+			// A gp- reference must round-trip unchanged: the id column keeps the
+			// gp- ref so calls keep resolving through the group's failover
+			// picker, and the legacy composite-name column carries the group's
+			// display name instead of whichever model the group happened to
+			// pick during validation.
+			groupName, groupErr := modelGroupDisplayName(permission.WithTenantID(ctx, tenantID), tenantID, groupID)
+			if groupErr != nil {
+				switch {
+				case errors.Is(groupErr, permission.ErrPermissionDenied), errors.Is(groupErr, permission.ErrResourceNotFound), errors.Is(groupErr, permission.ErrMembershipNotFound):
+					return common.CodeForbidden, groupErr
+				default:
+					return common.CodeArgumentError, fmt.Errorf("model group %q is unavailable: %w", modelRef, groupErr)
+				}
+			}
+			modelUpdates[legacyField] = groupName
+			modelUpdates[idField] = modelRef
+			continue
+		}
 		if info.InstanceName != "" {
 			modelUpdates[legacyField] = fmt.Sprintf("%s@%s@%s", info.Name, info.InstanceName, info.ProviderName)
 		} else if info.ProviderName != "" {
@@ -264,7 +277,7 @@ func modelSettingField(key string) (string, string, bool) {
 			continue
 		}
 		if key == legacyField || key == idField {
-			nullable := key == idField || legacyField == "tts_id" || legacyField == "ocr_id" || legacyField == "decision_id"
+			nullable := key == idField || legacyField == "tts_id" || legacyField == "ocr_id" || legacyField == "decision_id" || legacyField == "scoring_id"
 			return legacyField, idField, nullable
 		}
 	}
@@ -319,7 +332,7 @@ func defaultModelFields(modelType string) (string, string, entity.ModelType, err
 		return "rerank_id", "tenant_rerank_id", entity.ModelTypeRerank, nil
 	case "asr", "speech2text":
 		return "asr_id", "tenant_asr_id", entity.ModelTypeSpeech2Text, nil
-	case "vision", "image2text":
+	case "vlm", "vision", "image2text":
 		return "img2txt_id", "tenant_img2txt_id", entity.ModelTypeImage2Text, nil
 	case "tts":
 		return "tts_id", "tenant_tts_id", entity.ModelTypeTTS, nil
@@ -327,6 +340,8 @@ func defaultModelFields(modelType string) (string, string, entity.ModelType, err
 		return "ocr_id", "tenant_ocr_id", entity.ModelTypeOCR, nil
 	case "decision":
 		return "decision_id", "tenant_decision_id", entity.ModelTypeDecision, nil
+	case "scoring":
+		return "scoring_id", "tenant_scoring_id", entity.ModelTypeScoring, nil
 	default:
 		return "", "", 0, fmt.Errorf("model type %s is invalid", modelType)
 	}
@@ -340,6 +355,7 @@ func ptrStringValue(value *string) string {
 }
 
 // ListDefaultModels returns the models configured on the user's current tenant membership.
+// ListDefaultModels returns the user's configured defaults with role defaults as fallbacks.
 func (s *UserTenantService) ListDefaultModels(ctx context.Context) ([]ModelItem, error) {
 	userID := permission.UserIDFromContext(ctx)
 	tenantID, err := requireCurrentTenantID(ctx)
@@ -350,37 +366,54 @@ func (s *UserTenantService) ListDefaultModels(ctx context.Context) ([]ModelItem,
 	if err != nil {
 		return nil, err
 	}
+	modelRefs, err := defaultModelReferences(ctx, membership)
+	if err != nil {
+		return nil, err
+	}
 	type defaultModel struct {
 		modelType string
-		modelName string
-		modelID   *string
+		modelBit  entity.ModelType
 	}
 	models := []defaultModel{
-		{modelType: "chat", modelName: membership.LLMID, modelID: membership.TenantLLMID},
-		{modelType: "embedding", modelName: membership.EmbdID, modelID: membership.TenantEmbdID},
-		{modelType: "rerank", modelName: membership.RerankID, modelID: membership.TenantRerankID},
-		{modelType: "asr", modelName: membership.ASRID, modelID: membership.TenantASRID},
-		{modelType: "vision", modelName: membership.Img2TxtID, modelID: membership.TenantImg2TxtID},
-		{modelType: "ocr", modelName: ptrStringValue(membership.OCRID), modelID: membership.TenantOCRID},
-		{modelType: "tts", modelName: ptrStringValue(membership.TTSID), modelID: membership.TenantTTSID},
-		{modelType: "decision", modelName: ptrStringValue(membership.DecisionID), modelID: membership.TenantDecisionID},
+		{modelType: "chat", modelBit: entity.ModelTypeChat},
+		{modelType: "embedding", modelBit: entity.ModelTypeEmbedding},
+		{modelType: "rerank", modelBit: entity.ModelTypeRerank},
+		{modelType: "asr", modelBit: entity.ModelTypeSpeech2Text},
+		{modelType: "vlm", modelBit: entity.ModelTypeImage2Text},
+		{modelType: "ocr", modelBit: entity.ModelTypeOCR},
+		{modelType: "tts", modelBit: entity.ModelTypeTTS},
+		{modelType: "decision", modelBit: entity.ModelTypeDecision},
+		{modelType: "scoring", modelBit: entity.ModelTypeScoring},
 	}
 	factory := NewModelFactory()
 	result := make([]ModelItem, 0, len(models))
 	for _, model := range models {
-		_, _, modelType, err := defaultModelFields(model.modelType)
-		if err != nil {
-			continue
-		}
-		modelRef := ptrStringValue(model.modelID)
+		modelRef := strings.TrimSpace(modelRefs[model.modelBit])
+		modelType := model.modelBit
 		if modelRef == "" {
-			modelRef = model.modelName
-		}
-		if strings.TrimSpace(modelRef) == "" {
 			// No default of the user's own: show the admin's global default.
 			modelRef = globalmodel.DefaultModelID(ctx, dao.DB, modelType)
 		}
 		if strings.TrimSpace(modelRef) == "" {
+			continue
+		}
+		if _, isGroupRef := common.ParseGroupModelRef(modelRef); isGroupRef {
+			// A stored gp- reference echoes back as itself: the id stays the
+			// gp- ref the caller saved, and the display name is the group's
+			// name rather than whichever member model the group would pick.
+			groupName, groupErr := modelGroupDisplayName(permission.WithTenantID(ctx, tenantID), tenantID, strings.TrimPrefix(modelRef, common.GroupModelRefPrefix))
+			if groupErr != nil || strings.TrimSpace(groupName) == "" {
+				continue
+			}
+			emptyProvider, emptyInstance := "", ""
+			result = append(result, ModelItem{
+				ModelProvider: &emptyProvider,
+				ModelInstance: &emptyInstance,
+				ModelName:     &groupName,
+				ModelID:       modelRef,
+				ModelType:     model.modelType,
+				Enable:        true,
+			})
 			continue
 		}
 		info, err := factory.ResolveInfo(permission.WithTenantID(ctx, tenantID), modelType, modelRef)
@@ -389,7 +422,7 @@ func (s *UserTenantService) ListDefaultModels(ctx context.Context) ([]ModelItem,
 		}
 		modelID := info.ID
 		if modelID == "" {
-			modelID = ptrStringValue(model.modelID)
+			modelID = modelRef
 		}
 		result = append(result, ModelItem{
 			ModelProvider: &info.ProviderName,

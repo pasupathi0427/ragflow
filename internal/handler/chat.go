@@ -319,9 +319,6 @@ func (h *ChatHandler) BulkDeleteChats(c *gin.Context) {
 // @Param chat_id path string true "chat ID"
 // @Success 200 {object} service.GetChatResponse
 // @Router /api/v1/chats/{chat_id} [get]
-// Reference: api/apps/restful_apis/chat_api.py::get_chat
-// Python implementation details:
-// - Route: @manager.route("/chats/<chat_id>", methods=["GET"])
 func (h *ChatHandler) GetChat(c *gin.Context) {
 	// Get chat_id from path parameter (same as Python <chat_id>)
 	chatID := c.Param("chat_id")
@@ -348,6 +345,7 @@ func (h *ChatHandler) GetChat(c *gin.Context) {
 		"id":                         chat.ID,
 		"user_id":                    chat.UserID,
 		"tenant_id":                  chat.TenantID,
+		"operator_permission":        chat.OperatorPermission,
 		"name":                       chat.Name,
 		"description":                chat.Description,
 		"icon":                       chat.Icon,
