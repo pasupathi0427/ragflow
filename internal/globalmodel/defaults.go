@@ -43,8 +43,21 @@ func LoadDefaults(ctx context.Context, db *gorm.DB) (map[string]string, error) {
 	if len(settings) == 0 || strings.TrimSpace(settings[0].Value) == "" {
 		return defaults, nil
 	}
-	if err := json.Unmarshal([]byte(settings[0].Value), &defaults); err != nil {
+	stored := map[string]string{}
+	if err := json.Unmarshal([]byte(settings[0].Value), &stored); err != nil {
 		return nil, fmt.Errorf("decode global default models: %w", err)
+	}
+	// Key by the current type name, so a default saved under an older spelling
+	// (e.g. "image2text" before "vlm") still resolves. A current key wins.
+	for name, modelID := range stored {
+		key := name
+		if modelType := entity.ModelTypeFromString(name); modelType != 0 {
+			key = modelType.String()
+		}
+		if _, exists := defaults[key]; exists && key != name {
+			continue
+		}
+		defaults[key] = modelID
 	}
 	return defaults, nil
 }

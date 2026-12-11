@@ -163,3 +163,19 @@ func TestDefaultModelID(t *testing.T) {
 		t.Fatalf("embedding default = %q, want none", got)
 	}
 }
+
+func TestDefaultModelIDReadsOlderTypeNames(t *testing.T) {
+	db := setupGlobalModelPackageTest(t)
+	if err := dao.NewSystemSettingsDAO().SaveOrCreate(context.Background(), db, DefaultsSetting, `{"image2text":"old-vision"}`, "admin", "json"); err != nil {
+		t.Fatal(err)
+	}
+	if got := DefaultModelID(context.Background(), db, entity.ModelTypeImage2Text); got != "old-vision" {
+		t.Fatalf("vision default saved as image2text = %q, want old-vision", got)
+	}
+	if err := dao.NewSystemSettingsDAO().SaveOrCreate(context.Background(), db, DefaultsSetting, `{"image2text":"old-vision","vlm":"new-vision"}`, "admin", "json"); err != nil {
+		t.Fatal(err)
+	}
+	if got := DefaultModelID(context.Background(), db, entity.ModelTypeImage2Text); got != "new-vision" {
+		t.Fatalf("vision default = %q, want the current key's new-vision", got)
+	}
+}

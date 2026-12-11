@@ -31,6 +31,7 @@ Before merging or rebasing onto upstream, read this file to see which files carr
 | Date | Upstream commit merged | Conflicts in custom files | Notes |
 |------|------------------------|---------------------------|-------|
 | 2026-11-18 | `d3f50ff9a` (fork baseline) | — | Fork baseline before any custom change |
+| 2026-12-11 | `43ee1ef65` (tag `v1.1.0`) | 20 files: `internal/admin/router.go`, `internal/router/router.go`, `internal/dao/database.go`, `internal/agent/component/llm_credentials.go`, `internal/agentic_rag/decision_config.go`, `internal/ingestion/component/dispatch_model.go`, `internal/ingestion/component/vision_enhancement.go` + test, `internal/parser/parser/pdf_parser_docling.go`, `internal/service/api_token.go`, `internal/service/model_factory.go`, `internal/service/user_tenant.go`, `internal/service/user_delete_test.go`, `web/src/components/model-tree-select.tsx`, `web/src/layouts/components/app-sidebar/{index,nav-item,user-footer}.tsx`, `web/src/pages/dataset/setting/index.tsx`, `web/src/pages/user-setting/index.tsx`, `web/src/pages/user-setting/sidebar/index.tsx` | CUST-007 dropped for upstream's `VISION_CHAT_TIMEOUT`. Upstream renamed the vision type to `vlm`: global defaults read old `image2text` keys (CUST-003), the global-models page uses `vlm` (CUST-009). Model resolvers return an extra model ID, and model group routes use `:group_id`. API keys are listed and deleted per user. The API settings page moved out of the user-settings layout, so it carries its own access guard; the settings sidebar no longer lists API. Schema migrations are now versioned (`internal/migration`): our tables stay in `autoMigrateModels`, but a new custom table or column needs its own migration step. |
 
 ## Changes
 
@@ -57,6 +58,7 @@ Before merging or rebasing onto upstream, read this file to see which files carr
 - **Database / config impact:** none
 - **Tests:** `cd web && npx jest src/pages/admin/global-models` (4 pass). The new test fails without the fix (it gets `image2text`).
 - **Upstream merge notes:** none; only CUST-003 files change.
+- **v1.1.0 merge (2026-12-11):** upstream renamed the vision type to `vlm`, so the page now uses `vlm` (the `globalModel.type.vlm` label replaces `image2text`) and sends `vlm`. `toStoredModelType` maps the names the server returns (`asr`, `vision`, `image2text`) to the page's names. This also fixes the defaults card, which had listed no ASR or vision models because it looked them up under the wrong name. `globalmodel.LoadDefaults` reads a default saved under an older name (`image2text`) as `vlm`.
 - **Commits:** `git log --grep "CUST-009"`
 
 ### [CUST-008] Docling on a private address set by the server admin — 2026-11-26
@@ -73,6 +75,7 @@ Before merging or rebasing onto upstream, read this file to see which files carr
 
 ### [CUST-007] Configurable timeout for vision enhancement calls — 2026-11-26
 
+- **Status:** removed 2026-12-11 in the v1.1.0 merge. Upstream added the same setting (#22559): set `VISION_CHAT_TIMEOUT` (seconds) instead of `VISION_ENHANCEMENT_TIMEOUT_SECONDS`. `vision_timeout.go` and its test are deleted; `vision_enhancement.go` and its test are upstream's again.
 - **Type:** config
 - **Requirement:** a self-hosted vision model (Qwen 27B on vLLM, about 25 tokens/s) needed more than the fixed 30 seconds to describe a dense figure, so the image lost its description ("vision enhancement failed … context deadline exceeded").
 - **Change:** new env `VISION_ENHANCEMENT_TIMEOUT_SECONDS` sets the per-call limit of a vision-enhancement request. Unset, zero, negative or not a number keeps the 30-second default.
@@ -232,6 +235,7 @@ Before merging or rebasing onto upstream, read this file to see which files carr
 - **Upstream merge notes:**
   - If upstream changes the `ragflow-cpu` service in `docker/docker-compose.yml`, mirror it in `ragflow-local`. That covers ports, volumes, command and environment.
   - If upstream changes the Dockerfile's base images (`ubuntu:24.04`, `infiniflow/github_action_runner:latest`), update the helper images and the `--build-context` names.
+  - v1.1.0 merge: the server runs as one process, so `ragflow-local` uses `command: []` like `ragflow-cpu`, and reads `./${DOC_ENGINE}/compose.env` (optional) before `secrets.env`. Upstream renamed `EXPOSE_MYSQL_PORT` to `MYSQL_PORT`, so `local.env` sets `MYSQL_PORT=3307`. On a fresh start the server restarts a few times until Elasticsearch accepts connections; that is expected.
 - **Commits:** `git log --grep "CUST-002"`
 
 ### [CUST-001] Access profiles: super admin controls which settings features users see — 2026-11-18

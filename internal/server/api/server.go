@@ -18,19 +18,16 @@ package api
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net"
 	"net/http"
 	_ "net/http/pprof"
-
-	"ragflow/internal/channels"
 	"ragflow/internal/handler"
 	"ragflow/internal/router"
-	"ragflow/internal/server/local"
 	"ragflow/internal/service"
 	"ragflow/internal/service/chunk"
 	"ragflow/internal/service/dataset"
+	"ragflow/internal/service/datasetartifact"
 	"ragflow/internal/service/document"
 	"ragflow/internal/service/file"
 	"ragflow/internal/service/nlp"
@@ -49,45 +46,35 @@ import (
 	"ragflow/internal/server/bootstrap"
 )
 
-func Run(ctx context.Context, serverName string, args *bootstrap.ServerArgs) error {
-	if args.DisableChatChannels && !kvrocks.IsEnabled() {
-		return fmt.Errorf("API with disabled chat channels requires Kvrocks for shared channel runtime status")
-	}
-	closeTokenizer, err := bootstrap.InitializeAgentTokenizer()
-	if err != nil {
-		return err
-	}
-	defer closeTokenizer()
-
-	if err := startServer(ctx, serverName, args); err != nil {
-		return err
+func Run(ctx context.Context, serverName string, arguments *bootstrap.ServerArgs, agentServices *bootstrap.AgentServices) error {
+	if !kvrocks.IsEnabled() {
+		return fmt.Errorf("API requires Kvrocks for shared channel runtime status")
 	}
 
-	common.Info("Server exited")
-
-	return nil
-}
-
-// startServer owns the API listeners and background workers until ctx is canceled.
-func startServer(ctx context.Context, serverName string, arguments *bootstrap.ServerArgs) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
 	globalConfig := server.GetConfig()
-	serverMode := globalConfig.GetMode()
-	// Set Gin mode
-	if serverMode == "debug" {
-		gin.SetMode(gin.DebugMode)
-	} else {
-		gin.SetMode(gin.ReleaseMode)
-	}
+
+	// Install the mode-8 Codex configuration before any chat path reads it. A
+	// missing endpoint keeps mode 8 disabled (the engine degrades to the
+	// regular pipeline).
+	apiServerCfg := globalConfig.GetAPIServerConfig()
+	service.SetCodexConfig(&apiServerCfg.Codex)
+	// Bind the mode 8 MCP handle/binding store to the shared Kvrocks, so
+	// authorization survives across the processes that mint (API) and resolve
+	// (/mcp/codex).
+	service.InstallCodexKVStore()
+	// Install the bridge's web-search seam: the /mcp/codex handler rebuilds a
+	// conversation's provider callback on demand (only for turns that enabled
+	// web search), so the credentials never enter the shared KV.
+	service.InstallCodexWebSearchResolver()
 
 	// Initialize service layer
 	userService := service.NewUserService()
 	userTenantService := service.NewUserTenantService()
 	documentService := document.NewDocumentService()
 	datasetsService := dataset.NewDatasetService()
-	agentServices := bootstrap.NewAgentServices()
 	metadataService := agentServices.MetadataService
 	chunkService := chunk.NewChunkService()
 	tenantService := service.NewTenantService()
@@ -157,7 +144,6 @@ func startServer(ctx context.Context, serverName string, arguments *bootstrap.Se
 	searchHandler.SetCompletionDependencies(modelFactory, askService)
 	pluginHandler := handler.NewPluginHandler(service.NewPluginService())
 	modelHandler := handler.NewModelHandler(service.NewModelProviderService())
-	fileCommitHandler := handler.NewFileCommitHandler(file.NewFileCommitService())
 
 	// Dify retrieval handler
 	retrievalService := nlp.NewRetrievalService(docEngine, documentDAO)
@@ -174,7 +160,7 @@ func startServer(ctx context.Context, serverName string, arguments *bootstrap.Se
 	pipelineHandler := handler.NewPipelineHandler()
 	compilationTemplateHandler := handler.NewCompilationTemplateHandler(service.NewCompilationTemplateService())
 	compilationTemplateGroupHandler := handler.NewCompilationTemplateGroupHandler(service.NewCompilationTemplateGroupService())
-	datasetArtifactHandler := handler.NewDatasetArtifactHandler(service.NewDatasetArtifactService(), datasetsService, file.NewFileCommitService())
+	datasetArtifactHandler := handler.NewDatasetArtifactHandler(datasetartifact.NewDatasetArtifactService(), datasetsService)
 
 	// Initialize router
 	r := router.NewRouter(authHandler,
@@ -202,7 +188,6 @@ func startServer(ctx context.Context, serverName string, arguments *bootstrap.Se
 		difyRetrievalHandler,
 		pluginHandler,
 		modelHandler,
-		fileCommitHandler,
 		openaiChatHandler,
 		botHandler,
 		componentsHandler,
@@ -221,7 +206,7 @@ func startServer(ctx context.Context, serverName string, arguments *bootstrap.Se
 	// login audit records, so gin's trust-everything default would let any
 	// caller pick its own address.
 	if err := common.ConfigureTrustedProxies(ginEngine, globalConfig.GetAPIServerConfig().TrustedProxies); err != nil {
-		common.Fatal("Failed to configure trusted proxies", zap.Error(err))
+		return fmt.Errorf("configure trusted proxies: %w", err)
 	}
 
 	// Middleware
@@ -239,25 +224,20 @@ func startServer(ctx context.Context, serverName string, arguments *bootstrap.Se
 	// Setup routes
 	r.Setup(ginEngine)
 
-	if arguments.DisableChatChannels {
-		cache := service.NewChatChannelRuntimeCache(kvrocks.Get().GetClient())
-		service.SetChatChannelRuntimeProvider(cache.Read)
-	} else {
-		channelRuntime, err := channels.Start(ctx, agentService)
-		if err != nil {
-			return fmt.Errorf("start chat-channel: %w", err)
-		}
-		defer channelRuntime.Stop()
-	}
+	cache := service.NewChatChannelRuntimeCache(kvrocks.Get().GetClient())
+	service.SetChatChannelRuntimeProvider(cache.Read)
 
 	apiServerConfig := globalConfig.GetAPIServerConfig()
+
+	requestCtx, cancelRequests := newRequestContext(ctx)
+	defer cancelRequests()
 
 	// Create HTTP server with timeouts to prevent slow clients from blocking shutdown
 	addr := fmt.Sprintf(":%d", apiServerConfig.HTTPPort)
 	srv := &http.Server{
 		Addr:              addr,
 		Handler:           ginEngine,
-		BaseContext:       func(net.Listener) context.Context { return ctx },
+		BaseContext:       func(net.Listener) context.Context { return requestCtx },
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       60 * time.Second,
 		// WriteTimeout spans "request header read → response written", so it is a
@@ -279,12 +259,7 @@ func startServer(ctx context.Context, serverName string, arguments *bootstrap.Se
 	}
 	defer apiListener.Close()
 
-	serveErr := make(chan error, 2)
-	serve := func(name string, srv *http.Server, listener net.Listener) {
-		if err := srv.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			serveErr <- fmt.Errorf("%s server failed: %w", name, err)
-		}
-	}
+	errorChannel := make(chan error, 2)
 
 	var mcpSrv *http.Server
 	var mcpCloser interface{ Close() error }
@@ -313,10 +288,8 @@ func startServer(ctx context.Context, serverName string, arguments *bootstrap.Se
 			WriteTimeout:      0, // SSE streams outlive individual tool deadlines
 			IdleTimeout:       120 * time.Second,
 		}
-		go func() {
-			common.Info(fmt.Sprintf("MCP server starting on %s", mcpSrv.Addr))
-			serve("MCP", mcpSrv, mcpListener)
-		}()
+		common.Info(fmt.Sprintf("MCP server starting on %s", mcpSrv.Addr))
+		go bootstrap.Serve("MCP", mcpSrv, mcpListener, errorChannel)
 	}
 
 	common.Info(
@@ -329,21 +302,8 @@ func startServer(ctx context.Context, serverName string, arguments *bootstrap.Se
 	common.Info(fmt.Sprintf("RAGFlow Go Version: %s", common.GetRAGFlowVersion()))
 	common.Info(fmt.Sprintf("Server starting on port: %d", apiServerConfig.HTTPPort))
 
-	// Initialize admin status (default: unavailable=1)
-	local.InitAdminStatus()
-
-	// Set log level
-	bootstrap.SetLogger(serverName, arguments)
-
-	// Initialize the ingestion lifecycle event sink (best-effort; stdout is
-	// always on, ingestor.log.path adds an optional rotated file). Flush it on shutdown.
-	bootstrap.SetIngestLog(serverName)
-
 	// Start server in a goroutine
-	go func() {
-		serve(serverName, srv, apiListener)
-	}()
-
+	go bootstrap.Serve(serverName, srv, apiListener, errorChannel)
 	// Start heartbeat reporter to admin server
 	if hb := bootstrap.StartHeartbeat(
 		common.ServerTypeAPI,
@@ -351,7 +311,17 @@ func startServer(ctx context.Context, serverName string, arguments *bootstrap.Se
 		apiServerConfig.HTTPPort,
 		globalConfig.GetHeartbeatInterval(),
 	); hb != nil {
+		defer hb.Wait()
 		defer hb.Stop()
+	}
+	if arguments.Ready != nil {
+		if err = arguments.Ready(); err != nil {
+			srv.Close()
+			if mcpSrv != nil {
+				mcpSrv.Close()
+			}
+			return fmt.Errorf("report API readiness: %w", err)
+		}
 	}
 
 	// Wait for either shutdown signal or serving failure.
@@ -359,13 +329,13 @@ func startServer(ctx context.Context, serverName string, arguments *bootstrap.Se
 	select {
 	case <-ctx.Done():
 		common.Info("Received shutdown signal")
-	case err := <-serveErr:
+	case err = <-errorChannel:
 		runErr = err
 		common.Error("Server failed; shutting down", err)
 	}
 	common.Info("Shutting down server...")
 
-	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 30*time.Second)
+	shutdownCtx, shutdownCancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer shutdownCancel()
 
 	if mcpCloser != nil {
@@ -381,6 +351,11 @@ func startServer(ctx context.Context, serverName string, arguments *bootstrap.Se
 			return err
 		}
 	}
+
+	if runErr == nil {
+		common.Info("Server exited successfully")
+	}
+
 	return runErr
 }
 

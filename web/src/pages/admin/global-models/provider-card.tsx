@@ -25,6 +25,7 @@ import {
 } from 'lucide-react';
 import { useCallback, useId, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { toStoredModelType } from './constants';
 import {
   useAddGlobalModel,
   useDeleteGlobalInstance,
@@ -78,7 +79,7 @@ function ModelRow({ model }: { model: IGlobalModel }) {
         </TruncatedText>
         <span className="text-xs text-text-secondary">
           {model.model_types
-            .map((type) => t(`globalModel.type.${type}`))
+            .map((type) => t(`globalModel.type.${toStoredModelType(type)}`))
             .join(', ')}
         </span>
       </div>
