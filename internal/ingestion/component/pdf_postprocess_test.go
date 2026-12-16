@@ -12,6 +12,7 @@ import (
 
 	"gorm.io/gorm"
 
+	"ragflow/internal/common"
 	"ragflow/internal/entity"
 	modelModule "ragflow/internal/entity/models"
 	"ragflow/internal/ingestion/component/progress"
@@ -21,6 +22,8 @@ import (
 )
 
 func TestPDFDispatchNormalizesBeforeOutputsAndEnhancement(t *testing.T) {
+	// The fixture image is 20 px; this test is about ordering, not size.
+	t.Setenv(common.EnvVisionMinImagePx, "0")
 	image := visionTestPNGBase64(t)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var buf bytes.Buffer

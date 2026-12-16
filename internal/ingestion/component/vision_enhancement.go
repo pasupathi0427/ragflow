@@ -327,6 +327,12 @@ func maybeDispatchVisionEnhancement(
 	sem := make(chan struct{}, visionEnhancementConcurrency)
 	var settled atomic.Int64
 	total := int64(len(items))
+	// A standalone image file is the document itself, so it is always
+	// described; the filter only trims images embedded in a larger document.
+	var filter *visionImageFilter
+	if fileType != utility.FileTypeVISUAL {
+		filter = newVisionImageFilter(vision)
+	}
 	for slot, itemIdx := range items {
 		if err := ctx.Err(); err != nil {
 			break
@@ -346,6 +352,7 @@ func maybeDispatchVisionEnhancement(
 			releaseSlotOnce.Do(func() { <-sem })
 		}
 		var resource *visionImage
+		skip := visionSend
 		itemPrompt := prompt
 		func() {
 			// Clone before materializing: RawItem.ToMap returns the shared
@@ -418,6 +425,12 @@ func maybeDispatchVisionEnhancement(
 					resource.VLMDataValidated = resource.VLMData != ""
 				}
 			}
+			// Decided while image admission is still held, since checking an
+			// encoded payload decodes it again. Tables carry text and are
+			// always described.
+			if failures[slot] == "" && !isVisionTableItem(item) {
+				skip = filter.check(resource)
+			}
 		}()
 		if err := ctx.Err(); err != nil {
 			releaseSlot()
@@ -433,6 +446,14 @@ func maybeDispatchVisionEnhancement(
 			if failures[slot] == "" {
 				failures[slot] = "image payload is invalid or exceeds configured limits"
 			}
+			releaseSlot()
+			n := settled.Add(1)
+			w.Report(ctx, float64(n)/float64(total))
+			continue
+		}
+		if skip != visionSend {
+			// A repeat or a too-small image: no call, and the item keeps
+			// its place with no description.
 			releaseSlot()
 			n := settled.Add(1)
 			w.Report(ctx, float64(n)/float64(total))
@@ -479,6 +500,13 @@ func maybeDispatchVisionEnhancement(
 		}
 	}
 	w.Report(ctx, 1.0)
+	if filter != nil && filter.repeats+filter.small > 0 {
+		msg := fmt.Sprintf("Vision enhancement: %d image(s) sent to the vision model, %d repeat(s) skipped, %d too small (under %d px) skipped",
+			filter.sent, filter.repeats, filter.small, filter.minSide)
+		agentruntime.ReportProgressMessage(ctx, "Parser", msg)
+		common.Info("vision enhancement: images filtered",
+			zap.Int("sent", filter.sent), zap.Int("repeats", filter.repeats), zap.Int("small", filter.small))
+	}
 	failedItems := 0
 	firstFailure := ""
 	for _, failure := range failures {
@@ -535,6 +563,14 @@ func maybeDispatchVisionEnhancement(
 	dispatched.JSON = enhanced
 
 	return dispatched, modified, nil
+}
+
+func isVisionTableItem(item map[string]any) bool {
+	if kd, _ := item["doc_type_kwd"].(string); kd == "table" {
+		return true
+	}
+	table, _ := item["table"].(*entity.TableData)
+	return table != nil
 }
 
 func appendItemText(item map[string]any, text string) {

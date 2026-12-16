@@ -35,6 +35,25 @@ Before merging or rebasing onto upstream, read this file to see which files carr
 
 ## Changes
 
+### [CUST-011] Vision enhancement skips repeated logos and small icons — 2026-12-15
+
+- **Type:** feature, config
+- **Requirement:** with vision enhancement on, every embedded image costs one vision-model call. A company logo on each page of a PDF (3 logos × 10 pages = 30 calls) and small symbols are described again and again, wasting calls and adding the same "logo of …" text to many chunks.
+- **Change:** before a call, each embedded image is checked in document order:
+  - **Repeats:** a 256-bit perceptual hash (difference hash on a 17×16 grid, composited on white) plus aspect ratio (within 10%) identifies the same picture even when cropped at a slightly different size. The first copy is described; later copies make no call and get no description.
+  - **Small images:** an image whose shorter side is under `VISION_MIN_IMAGE_PX` (default 64 px, about 20 pt on a PDF page at the layout scale) makes no call.
+  - Tables are never filtered. A standalone image file (`visual`) is never filtered. Payloads the filter cannot decode (remote URLs, formats without a Go decoder) are sent as before.
+  - When anything was skipped, the task log shows "Vision enhancement: N image(s) sent …, N repeat(s) skipped, N too small …".
+- **Files (new):** `internal/ingestion/component/vision_image_filter.go` (`visionImageFilter`, `visionDHash`, `decodeVisionImage`), `internal/ingestion/component/vision_image_filter_test.go`
+- **Files (upstream, edited):**
+  - `internal/ingestion/component/vision_enhancement.go` — filter created per run, checked under image admission after the crop, skipped items released without a call, summary message, `isVisionTableItem`
+  - `internal/ingestion/component/parser.go` — `visionSettings` gains `skipRepeatedImages` and `minImageSide`, read from the environment in `NewParserComponent`
+  - `internal/common/environments.go` — `EnvVisionMinImagePx`, `EnvVisionSkipRepeatedImages`
+- **Database / config impact:** optional env `VISION_MIN_IMAGE_PX` (default 64; 0 turns the size check off) and `VISION_SKIP_REPEATED_IMAGES` (default true). Both are on without any `.env` change.
+- **Tests:** `bash build.sh --test ./internal/ingestion/component/...` — 10 copies of a logo (some scaled) plus one other image make 2 calls with the description on the first copy only; a 30 px icon is skipped; tables are always described; an image file is always described; with the settings zero every image is sent; URL payloads are sent; different logos and different aspect ratios do not match; `NewParserComponent` reads both env settings (defaults, overrides, negative size). Existing tests that call `maybeDispatchVisionEnhancement` with `visionSettings{}` run with the filter off; the three that build a real Parser with the 20 px fixture image (`TestParserComponent_VisionEnhancementSwitchGatesEmbeddedImage`, `TestPDFDispatchNormalizesBeforeOutputsAndEnhancement`, `TestDOCXVisionUsesCellContextWithinWindow`) set `VISION_MIN_IMAGE_PX=0`. Also fixed `global_model_test.go` (CUST-003) for the v1.1.0 resolver signature (extra model ID), which had stopped the package from compiling its tests. Run here with `CGO_ENABLED=0 go vet` + `go test` in a `golang:1.27` container: vet clean; the only failures are the 6 CGO-only tests (office_oxide/pdfium) that fail identically on the unchanged branch.
+- **Upstream merge notes:** if upstream reworks the item loop in `maybeDispatchVisionEnhancement`, re-apply the `skip` check after the crop/encode block and the release-and-continue before `wg.Add`. If upstream adds its own dedup or size filter, drop this change.
+- **Commits:** `git log --grep "CUST-011"`
+
 ### [CUST-010] Keep the conversation on the OpenAI-compatible chat endpoint — 2026-11-26
 
 - **Type:** feature, config

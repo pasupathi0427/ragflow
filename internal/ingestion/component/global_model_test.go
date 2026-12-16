@@ -96,13 +96,13 @@ func TestIngestionRefusesDisabledGlobalModel(t *testing.T) {
 func TestIngestionUsesGlobalDefaultEmbedding(t *testing.T) {
 	db := setupIngestionGlobalModel(t)
 	ctx := permission.WithIdentity(context.Background(), "owner", "tenant-1")
-	if _, _, _, _, err := defaultResolveTenantModelByType(ctx, db, "tenant-1", entity.ModelTypeEmbedding); err == nil {
+	if _, _, _, _, _, err := defaultResolveTenantModelByType(ctx, db, "tenant-1", entity.ModelTypeEmbedding); err == nil {
 		t.Fatal("resolved a default although none is set")
 	}
 	if err := dao.NewSystemSettingsDAO().SaveOrCreate(context.Background(), db, globalmodel.DefaultsSetting, `{"embedding":"gm"}`, "admin", "json"); err != nil {
 		t.Fatal(err)
 	}
-	_, modelName, apiConfig, _, err := defaultResolveTenantModelByType(ctx, db, "tenant-1", entity.ModelTypeEmbedding)
+	_, modelName, _, apiConfig, _, err := defaultResolveTenantModelByType(ctx, db, "tenant-1", entity.ModelTypeEmbedding)
 	if err != nil || modelName != "text-embedding-3-small" || apiConfig == nil || *apiConfig.ApiKey != "sk-global-embed" {
 		t.Fatalf("global default = %q %+v (%v)", modelName, apiConfig, err)
 	}
@@ -119,7 +119,7 @@ func TestIngestionIDOnlyDefaultDoesNotFallBackToGlobal(t *testing.T) {
 	if err := db.Model(&entity.UserTenant{}).Where("id = ?", "ut-owner").Update("tenant_embd_id", "members-own-model").Error; err != nil {
 		t.Fatal(err)
 	}
-	_, modelName, _, _, err := defaultResolveTenantModelByType(ctx, db, "tenant-1", entity.ModelTypeEmbedding)
+	_, modelName, _, _, _, err := defaultResolveTenantModelByType(ctx, db, "tenant-1", entity.ModelTypeEmbedding)
 	if err == nil || modelName == "text-embedding-3-small" {
 		t.Fatalf("ID-only default fell back to the global model %q (%v)", modelName, err)
 	}

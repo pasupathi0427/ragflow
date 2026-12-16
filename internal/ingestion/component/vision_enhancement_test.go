@@ -156,6 +156,8 @@ func visionTestPNGBase64(t *testing.T) string {
 }
 
 func TestParserComponent_VisionEnhancementSwitchGatesEmbeddedImage(t *testing.T) {
+	// The fixture image is 20 px; this test is about the switch, not size.
+	t.Setenv(common.EnvVisionMinImagePx, "0")
 	previousAnalyzer := deepdoctype.NativeDocAnalyzerFactory
 	t.Cleanup(func() { deepdoctype.NativeDocAnalyzerFactory = previousAnalyzer })
 	deepdoctype.SetNativeDocAnalyzerFactory(func() (deepdoctype.DocAnalyzer, bool) {
@@ -1389,6 +1391,8 @@ func TestParserComponent_VisionMediaCacheMissFails(t *testing.T) {
 }
 
 func TestDOCXVisionUsesCellContextWithinWindow(t *testing.T) {
+	// The fixture image is 20 px; this test is about the prompt context, not size.
+	t.Setenv(common.EnvVisionMinImagePx, "0")
 	for _, size := range []int{0, 1, 64} {
 		invoker := &visionEnhanceCaptureInvoker{}
 		swapVisionGlobals(t, fakeResolver, invoker.invoke, fakePrompt)

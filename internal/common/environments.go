@@ -355,6 +355,14 @@ const (
 	// far longer than the 30s default for one image.
 	EnvVisionChatTimeout = "VISION_CHAT_TIMEOUT"
 
+	// EnvVisionMinImagePx sets the shortest side, in pixels, an embedded image
+	// needs before vision enhancement describes it; 0 describes every size.
+	EnvVisionMinImagePx = "VISION_MIN_IMAGE_PX"
+
+	// EnvVisionSkipRepeatedImages, when true (the default), describes an image
+	// that repeats within a document, such as a logo on every page, only once.
+	EnvVisionSkipRepeatedImages = "VISION_SKIP_REPEATED_IMAGES"
+
 	// EnvDeepDocModelDir points the in-process (Go) DeepDoc backend at the
 	// model snapshot (see common.DeepDocModelFiles); mirrors
 	// the RAGFlow default model dir (internal/rag/res/deepdoc).

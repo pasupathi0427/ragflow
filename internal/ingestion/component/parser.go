@@ -125,11 +125,15 @@ type ParserComponent struct {
 // prompt serve the enhanced file types rather than each family repeating them.
 // language is an optional override for the response language; empty follows the
 // knowledge base language, which also drives tokenization.
+// skipRepeatedImages and minImageSide come from the environment and keep
+// repeated logos and small icons away from the vision model.
 type visionSettings struct {
 	docxImageContextSize int
 	modelID              string
 	systemPrompt         string
 	language             string
+	skipRepeatedImages   bool
+	minImageSide         int
 }
 
 // NewParserComponent constructs a Parser from a DSL param map.
@@ -166,7 +170,10 @@ func NewParserComponent(params map[string]any) (runtime.Component, error) {
 			return nil, errors.New("parser: enable_vision_enhancement must be a boolean")
 		}
 	}
-	var vision visionSettings
+	vision := visionSettings{
+		skipRepeatedImages: common.GetEnvBool(common.EnvVisionSkipRepeatedImages, true),
+		minImageSide:       visionMinImageSide(),
+	}
 	if size, ok := schema.NumericFromAny(params[schema.DOCXImageContextSize]); ok {
 		vision.docxImageContextSize = int(size)
 	}
