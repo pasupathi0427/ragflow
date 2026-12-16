@@ -27,6 +27,8 @@ import (
 
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
+	"ragflow/internal/deepdoc/parser/pdf/util"
+	deepdoctype "ragflow/internal/deepdoc/parser/type"
 	"ragflow/internal/ingestion/component/progress"
 	"ragflow/internal/parser/parser"
 	"ragflow/internal/utility"
@@ -208,5 +210,86 @@ func TestNewParserComponent_ReadsVisionFilterSettings(t *testing.T) {
 	t.Setenv(common.EnvVisionMinImagePx, "-5")
 	if got := build(); got.minImageSide != defaultVisionMinImageSide {
 		t.Errorf("negative min = %d, want default %d", got.minImageSide, defaultVisionMinImageSide)
+	}
+}
+
+// drawTestPage renders a page at DlaScale with shape drawn in the box
+// (in PDF points) and page-specific "text" bars above and below it.
+func drawTestPage(box deepdoctype.Position, page int, shape func(x, y float64) bool) image.Image {
+	zoom := deepdoctype.DlaScale
+	img := image.NewRGBA(image.Rect(0, 0, int(600*zoom), int(800*zoom)))
+	x0, y0 := int(box.Left*zoom), int(box.Top*zoom)
+	x1, y1 := int(box.Right*zoom), int(box.Bottom*zoom)
+	for y := 0; y < img.Bounds().Dy(); y++ {
+		for x := 0; x < img.Bounds().Dx(); x++ {
+			c := color.RGBA{255, 255, 255, 255}
+			switch {
+			case x >= x0 && x < x1 && y >= y0 && y < y1:
+				if shape(float64(x-x0)/float64(x1-x0), float64(y-y0)/float64(y1-y0)) {
+					c = color.RGBA{20, 60, 160, 255}
+				}
+			case (y/12)%2 == 0 && ((x/(9+page*7))+(y/24)*page)%3 == 0:
+				c = color.RGBA{40, 40, 40, 255}
+			}
+			img.Set(x, y, c)
+		}
+	}
+	return img
+}
+
+func TestVisionImageFilter_PDFLogoMatchesOnCoreRegion(t *testing.T) {
+	box := deepdoctype.Position{PageNumbers: []int{0}, Left: 70, Right: 171, Top: 33, Bottom: 62}
+	f := newVisionImageFilter(filterOn)
+	rasterOnly := newVisionImageFilter(filterOn)
+	for page := 0; page < 4; page++ {
+		pos := box
+		pos.PageNumbers = []int{page}
+		pages := map[int]image.Image{page: drawTestPage(box, page, barsLogo)}
+		positions := []deepdoctype.Position{pos}
+		raster := util.CropSectionPositionsRasterLimited(positions, pages, deepdoctype.DlaScale, maxVLMCropPixels)
+		core := visionCoreCrop(positions, pages, deepdoctype.DlaScale)
+		if raster == nil || core == nil {
+			t.Fatalf("page %d: raster or core crop missing", page)
+		}
+		want := visionSkipRepeat
+		if page == 0 {
+			want = visionSend
+		}
+		if got := f.check(&visionImage{Raster: raster, Core: core}); got != want {
+			t.Errorf("page %d: core check = %v, want %v", page, got, want)
+		}
+		// The crop sent to the model carries page context, so on its own it
+		// does not repeat; this is why the core region is compared.
+		if page > 0 && rasterOnly.check(&visionImage{Raster: raster}) == visionSkipRepeat {
+			t.Errorf("page %d: context crop matched; test pages are too similar", page)
+		}
+		if page == 0 {
+			rasterOnly.check(&visionImage{Raster: raster})
+		}
+	}
+	// A different logo in the same place is still described.
+	pages := map[int]image.Image{9: drawTestPage(box, 1, ringLogo)}
+	pos := box
+	pos.PageNumbers = []int{9}
+	core := visionCoreCrop([]deepdoctype.Position{pos}, pages, deepdoctype.DlaScale)
+	if got := f.check(&visionImage{Core: core}); got != visionSend {
+		t.Errorf("different logo = %v, want send", got)
+	}
+}
+
+func TestVisionCoreCrop_OnlySinglePage(t *testing.T) {
+	pages := map[int]image.Image{0: image.NewRGBA(image.Rect(0, 0, 300, 300)), 1: image.NewRGBA(image.Rect(0, 0, 300, 300))}
+	a := deepdoctype.Position{PageNumbers: []int{0}, Left: 10, Right: 50, Top: 10, Bottom: 40}
+	b := deepdoctype.Position{PageNumbers: []int{0}, Left: 20, Right: 80, Top: 30, Bottom: 60}
+	if core := visionCoreCrop([]deepdoctype.Position{a, b}, pages, 2); core == nil || core.Bounds().Dx() != 140 || core.Bounds().Dy() != 100 {
+		t.Errorf("same-page union = %v, want 140x100", core)
+	}
+	c := deepdoctype.Position{PageNumbers: []int{1}, Left: 10, Right: 50, Top: 10, Bottom: 40}
+	if core := visionCoreCrop([]deepdoctype.Position{a, c}, pages, 2); core != nil {
+		t.Error("positions on two pages should fall back to the full crop")
+	}
+	spanning := deepdoctype.Position{PageNumbers: []int{0, 1}, Left: 10, Right: 50, Top: 10, Bottom: 40}
+	if core := visionCoreCrop([]deepdoctype.Position{spanning}, pages, 2); core != nil {
+		t.Error("a page-spanning position should fall back to the full crop")
 	}
 }

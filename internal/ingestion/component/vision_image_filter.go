@@ -19,10 +19,13 @@ package component
 import (
 	"bytes"
 	"image"
+	"math"
 	"math/bits"
 	"strings"
 
 	"ragflow/internal/common"
+	"ragflow/internal/deepdoc/parser/pdf/util"
+	deepdoctype "ragflow/internal/deepdoc/parser/type"
 )
 
 // defaultVisionMinImageSide is the shortest side, in pixels, an embedded image
@@ -97,7 +100,10 @@ func (f *visionImageFilter) check(resource *visionImage) visionSkipReason {
 		f.count(visionSend)
 		return visionSend
 	}
-	img := resource.Raster
+	img := resource.Core
+	if img == nil {
+		img = resource.Raster
+	}
 	if img == nil {
 		img = decodeVisionImage(resource.VLMData)
 	}
@@ -215,4 +221,40 @@ func visionDHash(img image.Image) [4]uint64 {
 		}
 	}
 	return hash
+}
+
+// visionCoreCrop cuts the bare region the positions cover from the rendered
+// pages, scaled by zoom, without the context bands and overlay added to the
+// image the model sees. It handles positions on a single page; for anything
+// else it returns nil and the filter falls back to the full crop.
+func visionCoreCrop(positions []deepdoctype.Position, pages map[int]image.Image, zoom float64) image.Image {
+	if len(positions) == 0 || zoom <= 0 {
+		return nil
+	}
+	page := -1
+	var left, top, right, bottom float64
+	for i, pos := range positions {
+		if len(pos.PageNumbers) != 1 {
+			return nil
+		}
+		if i == 0 {
+			page = pos.PageNumbers[0]
+			left, top, right, bottom = pos.Left, pos.Top, pos.Right, pos.Bottom
+			continue
+		}
+		if pos.PageNumbers[0] != page {
+			return nil
+		}
+		left, top = math.Min(left, pos.Left), math.Min(top, pos.Top)
+		right, bottom = math.Max(right, pos.Right), math.Max(bottom, pos.Bottom)
+	}
+	img := pages[page]
+	if img == nil || right <= left || bottom <= top {
+		return nil
+	}
+	core := util.FastCrop(img, int(left*zoom), int(top*zoom), int(math.Ceil(right*zoom)), int(math.Ceil(bottom*zoom)))
+	if b := core.Bounds(); b.Dx() < 2 || b.Dy() < 2 {
+		return nil
+	}
+	return core
 }

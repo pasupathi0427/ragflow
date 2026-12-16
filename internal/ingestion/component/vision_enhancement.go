@@ -187,6 +187,10 @@ type visionImage struct {
 	Raster           image.Image
 	VLMData          string
 	VLMDataValidated bool
+	// Core is the bare region of a PDF crop, without the surrounding page
+	// context the model sees. The repeat and size checks use it when set, so
+	// a logo repeated on every page matches even though its context differs.
+	Core image.Image
 }
 
 // maybeDispatchVisionEnhancement appends VLM descriptions to parsed image

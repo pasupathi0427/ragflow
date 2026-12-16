@@ -188,7 +188,7 @@ func (c *visionPDFCropper) Crop(ctx context.Context, item map[string]any) (*visi
 	if raster == nil {
 		return nil, nil
 	}
-	return &visionImage{Raster: raster}, nil
+	return &visionImage{Raster: raster, Core: visionCoreCrop(positions, single, deepdoctype.DlaScale)}, nil
 }
 
 func (c *visionPDFCropper) Prepare(ctx context.Context, item map[string]any) error {
