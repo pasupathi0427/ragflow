@@ -35,6 +35,17 @@ Before merging or rebasing onto upstream, read this file to see which files carr
 
 ## Changes
 
+### [CUST-013] Kept history drops the client's own tool turns — 2026-12-23
+
+- **Type:** fix
+- **Requirement:** With `OPENAI_CHAT_KEEP_HISTORY=true` (CUST-010), a One UI chat that had used its own tools earlier (AttendIQ skills, COSEC) sent those turns in the history: assistant messages with only `tool_calls`, and `tool` results. RAGFlow passed them to its model, the model call failed, and the stream ended with an empty answer (prod, HR router → rag-lead, 2026-12-22).
+- **Change:** with history kept, `openAIChatConversation` now drops `tool` and `function` messages and assistant messages that carry only tool calls, and removes `tool_calls`, `function_call` and `tool_call_id` from the messages it keeps. Text turns stay, and the caller's messages are not modified. With history off nothing changes: only the last message is used. The chat assistant's own MCP tools are not affected: the request has no `tools` field, and the pipeline adds the assistant's tools after this step.
+- **Files (edited, custom only):** `internal/service/openai_chat_history.go`, `internal/service/openai_chat_history_test.go`
+- **Database / config impact:** none. Prod ran with `OPENAI_CHAT_KEEP_HISTORY=false` as a stopgap from 2026-12-23 until this fix is deployed.
+- **Tests:** `bash build.sh --test ./internal/service/...`: the One UI tool-history shape keeps only the text turns; an assistant turn with text and tool calls keeps its text without tool fields, and the input is unchanged; with history off, only the last message is used; after normalize and filter, the pipeline gets user/assistant text ending in the question. Run here with `CGO_ENABLED=0 go vet` + `go test` in a `golang:1.27` container: vet is clean and the new tests pass. The same 16 global-model tests (CUST-003/009) fail with and without this change.
+- **Upstream merge notes:** none beyond CUST-010; only custom files change.
+- **Commits:** `git log --grep "CUST-013"`
+
 ### [CUST-011] Vision enhancement skips repeated logos and small icons — 2026-12-15
 
 - **Type:** feature, config
@@ -60,7 +71,7 @@ Before merging or rebasing onto upstream, read this file to see which files carr
 
 - **Type:** feature, config
 - **Requirement:** One UI calls RAGFlow chat assistants through `/api/v1/openai/<chat_id>/chat/completions` and sends the whole conversation, but RAGFlow kept only the last message. A follow-up such as "for other locations ??" was answered on its own and found the wrong policy.
-- **Change:** new env `OPENAI_CHAT_KEEP_HISTORY`. On, the endpoint passes the whole conversation to the chat pipeline; off (default), it keeps only the last message as upstream does. The existing filter still drops system messages and leading assistant messages, the last message must still be from the user, and the pipeline still trims the conversation to 95% of the model's context window (`messageFitIn`).
+- **Change:** new env `OPENAI_CHAT_KEEP_HISTORY`. On, the endpoint passes the whole conversation to the chat pipeline (without the client's own tool turns, see CUST-013); off (default), it keeps only the last message as upstream does. The existing filter still drops system messages and leading assistant messages, the last message must still be from the user, and the pipeline still trims the conversation to 95% of the model's context window (`messageFitIn`).
 - **Files (new):** `internal/service/openai_chat_history.go` (`openAIChatConversation`), `internal/service/openai_chat_history_test.go`
 - **Files (upstream, edited):** `internal/service/openai_chat.go` — the "keep the last message" block replaced by `req.Messages = openAIChatConversation(req.Messages)`
 - **Database / config impact:** optional env `OPENAI_CHAT_KEEP_HISTORY=true` in `docker/.env`. For follow-ups to also search the right documents, turn on **Multi-turn optimization** in the chat assistant's settings: retrieval otherwise uses only the last question.
