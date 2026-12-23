@@ -326,9 +326,11 @@ func (s *ChatPipelineService) AsyncChat(
 	stream bool,
 	kwargs map[string]interface{},
 ) (results <-chan AsyncChatResult, runErr error) {
+	var guard *chatLeakGuard
 	defer func() {
 		if runErr == nil && results != nil {
 			results = s.filterChatOutput(ctx, chat, stream, results)
+			results = guard.wrap(stream, results)
 			results = logChatCompletion(ctx, chat, messages, stream, results)
 		}
 	}()
@@ -348,6 +350,7 @@ func (s *ChatPipelineService) AsyncChat(
 	if role, _ := lastMsg["role"].(string); role != "user" {
 		return nil, fmt.Errorf("the last content of this conversation is not from user")
 	}
+	chat, guard = applyChatGuardrails(chat)
 	if err := validateChatDatasetAccess(ctx, chat.KBIDs); err != nil {
 		return nil, err
 	}
@@ -1188,6 +1191,9 @@ func (s *ChatPipelineService) AsyncChat(
 		knowledge := strings.Join(knowledges, "\n\n------\n\n")
 		if knowledge != "" {
 			kwargs["knowledge"] = "\n------\n" + knowledge
+			if guard != nil {
+				kwargs["knowledge"] = wrapKnowledgeAsData(kwargs["knowledge"].(string))
+			}
 		}
 		systemPrompt = ""
 		if sp, ok := promptConfig["system"].(string); ok {
