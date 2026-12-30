@@ -136,6 +136,9 @@ func (c *ConfluenceConnector) Validate(ctx context.Context) error {
 	if c.indexMode == "page" && c.pageID == "" {
 		return fmt.Errorf("Confluence page_id is required when index_mode is page")
 	}
+	if c.isCloud {
+		return c.validateCloud(ctx)
+	}
 
 	var spaces confluenceSearchResponse
 	if err := c.getJSON(ctx, "rest/api/space?limit=1", &spaces); err != nil {
@@ -151,6 +154,66 @@ func (c *ConfluenceConnector) Validate(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// validateCloud checks Confluence Cloud credentials and the configured scope
+// through the v2 REST API; Cloud answers the v1 space endpoints with 410 Gone.
+func (c *ConfluenceConnector) validateCloud(ctx context.Context) error {
+	var spaces confluenceV2Results
+	if err := c.getJSON(ctx, "api/v2/spaces?limit=1", &spaces); err != nil {
+		return confluenceValidationError(err)
+	}
+	if len(spaces.Results) == 0 {
+		return fmt.Errorf("no Confluence spaces found")
+	}
+	switch c.indexMode {
+	case "space":
+		var matched confluenceV2Results
+		if err := c.getJSON(ctx, "api/v2/spaces?keys="+url.QueryEscape(c.space)+"&limit=1", &matched); err != nil {
+			return fmt.Errorf("invalid Confluence space key provided: %w", confluenceValidationError(err))
+		}
+		if len(matched.Results) == 0 {
+			return fmt.Errorf("invalid Confluence space key provided: space %q not found", c.space)
+		}
+	case "page":
+		return c.validateCloudPageOrFolder(ctx)
+	}
+	return nil
+}
+
+// validateCloudPageOrFolder accepts a page ID, or a folder ID when indexing
+// recursively: the sync then takes every page below the folder.
+func (c *ConfluenceConnector) validateCloudPageOrFolder(ctx context.Context) error {
+	var content json.RawMessage
+	err := c.getJSON(ctx, "api/v2/pages/"+url.PathEscape(c.pageID), &content)
+	if err == nil {
+		return nil
+	}
+	if !isConfluenceStatus(err, http.StatusNotFound) {
+		return fmt.Errorf("invalid Confluence page_id provided: %w", confluenceValidationError(err))
+	}
+	if err := c.getJSON(ctx, "api/v2/folders/"+url.PathEscape(c.pageID), &content); err != nil {
+		if isConfluenceStatus(err, http.StatusNotFound) {
+			return fmt.Errorf("invalid Confluence page_id provided: no page or folder with ID %q", c.pageID)
+		}
+		return fmt.Errorf("invalid Confluence page_id provided: %w", confluenceValidationError(err))
+	}
+	if !c.indexRecursively {
+		return fmt.Errorf("Confluence ID %q is a folder: turn on index recursively to sync the pages in it", c.pageID)
+	}
+	var below confluenceSearchResponse
+	if err := c.getJSON(ctx, confluenceCQLPath(c.basePageCQL(), "", 1), &below); err != nil {
+		return fmt.Errorf("search the Confluence folder: %w", confluenceValidationError(err))
+	}
+	if len(below.Results) == 0 {
+		return fmt.Errorf("no Confluence pages found in folder %q", c.pageID)
+	}
+	return nil
+}
+
+func isConfluenceStatus(err error, status int) bool {
+	var statusErr *confluenceStatusError
+	return errors.As(err, &statusErr) && statusErr.status == status
 }
 
 // ValidateConnectorSetting validates Confluence settings from an unsaved config.
@@ -704,6 +767,10 @@ type confluenceSearchResponse struct {
 	Links   struct {
 		Next string `json:"next"`
 	} `json:"_links"`
+}
+
+type confluenceV2Results struct {
+	Results []json.RawMessage `json:"results"`
 }
 
 type confluenceSpace struct {

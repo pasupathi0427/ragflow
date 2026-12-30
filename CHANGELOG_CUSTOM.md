@@ -35,6 +35,17 @@ Before merging or rebasing onto upstream, read this file to see which files carr
 
 ## Changes
 
+### [CUST-012] Confluence Cloud validation uses the v2 API — 2026-12-30
+
+- **Type:** fix
+- **Requirement:** Confluence Cloud data sources failed Test connection and every sync and prune with "Confluence request failed with status 410" (prod, 2026-12-22 onwards, HR policy sources). Atlassian removed the Cloud v1 space endpoints, and `Validate()` called `rest/api/space?limit=1` in every index mode and `rest/api/space/{key}` in Space mode. `Validate()` runs on Test connection and at the start of `OpenSync` and `OpenPrune`, so nothing synced. Switching to Page mode did not help, because the list call runs in every mode. Upstream still calls the v1 endpoints.
+- **Change:** on Cloud (`is_cloud`), `Validate()` now calls `validateCloud`, which uses the v2 REST API: `api/v2/spaces?limit=1` checks the credentials (401 and 403 keep their messages), Space mode checks `api/v2/spaces?keys=<KEY>&limit=1` returns the space, and Page mode accepts a page or a folder ID: it checks `api/v2/pages/<id>`, and on 404 `api/v2/folders/<id>`. A folder needs index recursively (the sync takes every page below it through the CQL `ancestor`), and Test connection runs that page search with limit 1 and fails if the folder has no pages. A wrong ID fails at Test connection ("no page or folder with ID …"). Data Center / Server keeps the v1 calls. Content search (`rest/api/content/search`, CQL) is unchanged; it still works on Cloud.
+- **Files (upstream, edited):** `internal/syncer/connector/confluence.go` (`Validate`, new `validateCloud`, `validateCloudPageOrFolder`, `isConfluenceStatus`, `confluenceV2Results`), `internal/syncer/connector/confluence_test.go` (the Cloud fixture answers v1 space calls with 410 and serves the v2 endpoints; new tests).
+- **Database / config impact:** none.
+- **Tests:** `TestConfluenceConnectorValidateCloudUsesV2API` (everything, space, unknown space, page, unknown page, folder recursive, folder not recursive, empty folder) and `TestConfluenceConnectorValidateDataCenterUsesV1API`; the existing sync, resume, prune and unauthorized tests now run against a Cloud fixture that returns 410 for v1 spaces. Without the fix, those 6 tests fail the way prod does; with it, the whole `internal/syncer/connector` package passes. `bash build.sh --test` cannot run on the Windows dev box (pcre2 from the C++ build is missing), so it was run with `CGO_ENABLED=0 go test ./internal/syncer/connector/` and `go vet`; both are clean. Live check on the local Docker build: a Cloud data source in Page mode with a folder ID and index recursively passed Test connection and synced only that folder's pages.
+- **Upstream merge notes:** if upstream moves Confluence Cloud validation to v2 itself, drop this change and keep upstream's. Re-check `Validate()` if upstream adds index modes.
+- **Commits:** `git log --grep "CUST-012"`
+
 ### [CUST-014] Chat assistant guardrails: confidential instructions, data-only passages, leak check — 2026-12-23
 
 - **Type:** security

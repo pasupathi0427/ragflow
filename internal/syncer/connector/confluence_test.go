@@ -176,6 +176,63 @@ func TestConfluenceConnectorValidateMapsUnauthorized(t *testing.T) {
 	}
 }
 
+func TestConfluenceConnectorValidateCloudUsesV2API(t *testing.T) {
+	server := newConfluenceFixtureServer(t, http.StatusOK)
+	defer server.Close()
+
+	cases := []struct {
+		name      string
+		overrides map[string]any
+		wantErr   string
+	}{
+		{name: "everything", overrides: map[string]any{"index_mode": "everything"}},
+		{name: "space", overrides: map[string]any{"index_mode": "space", "space": "SPACE"}},
+		{name: "unknown space", overrides: map[string]any{"index_mode": "space", "space": "NOPE"}, wantErr: `space "NOPE" not found`},
+		{name: "page", overrides: map[string]any{"index_mode": "page", "page_id": "123", "index_recursively": true}},
+		{name: "unknown page", overrides: map[string]any{"index_mode": "page", "page_id": "999"}, wantErr: `no page or folder with ID "999"`},
+		{name: "folder recursive", overrides: map[string]any{"index_mode": "page", "page_id": "777", "index_recursively": true}},
+		{name: "folder not recursive", overrides: map[string]any{"index_mode": "page", "page_id": "777"}, wantErr: "turn on index recursively"},
+		{name: "empty folder", overrides: map[string]any{"index_mode": "page", "page_id": "778", "index_recursively": true}, wantErr: `no Confluence pages found in folder "778"`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			connector := newTestConfluenceConnector(t, server.URL, tc.overrides)
+			err := connector.ValidateConnectorSetting(context.Background(), nil)
+			if tc.wantErr == "" && err != nil {
+				t.Fatalf("ValidateConnectorSetting() error = %v", err)
+			}
+			if tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)) {
+				t.Fatalf("ValidateConnectorSetting() error = %v, want %q", err, tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestConfluenceConnectorValidateDataCenterUsesV1API(t *testing.T) {
+	withConnectorLoopbackTestHook(t)
+	var paths []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.URL.Path)
+		switch r.URL.Path {
+		case "/rest/api/space":
+			writeConfluenceJSON(t, w, map[string]any{"results": []map[string]any{{"key": "SPACE", "name": "Engineering"}}})
+		case "/rest/api/space/SPACE":
+			writeConfluenceJSON(t, w, map[string]any{"key": "SPACE", "name": "Engineering"})
+		default:
+			http.Error(w, "unexpected request", http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	connector := newTestConfluenceConnector(t, server.URL, map[string]any{"is_cloud": false, "index_mode": "space", "space": "SPACE"})
+	if err := connector.ValidateConnectorSetting(context.Background(), nil); err != nil {
+		t.Fatalf("ValidateConnectorSetting() error = %v", err)
+	}
+	if strings.Join(paths, ",") != "/rest/api/space,/rest/api/space/SPACE" {
+		t.Fatalf("requested paths = %v", paths)
+	}
+}
+
 func newTestConfluenceConnector(t *testing.T, wikiBase string, overrides map[string]any) *ConfluenceConnector {
 	t.Helper()
 	config := map[string]any{
@@ -201,7 +258,7 @@ func newConfluenceFixtureServer(t *testing.T, validateStatus int) *httptest.Serv
 	t.Helper()
 	withConnectorLoopbackTestHook(t)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if validateStatus != http.StatusOK && strings.HasPrefix(r.URL.Path, "/wiki/rest/api/space") {
+		if validateStatus != http.StatusOK && strings.HasPrefix(r.URL.Path, "/wiki/api/v2/") {
 			http.Error(w, "unauthorized", validateStatus)
 			return
 		}
@@ -210,13 +267,28 @@ func newConfluenceFixtureServer(t *testing.T, validateStatus int) *httptest.Serv
 			return
 		}
 		switch {
-		case r.URL.Path == "/wiki/rest/api/space":
-			writeConfluenceJSON(t, w, map[string]any{"results": []map[string]any{{"key": "SPACE", "name": "Engineering"}}})
-		case r.URL.Path == "/wiki/rest/api/space/SPACE":
-			writeConfluenceJSON(t, w, map[string]any{"key": "SPACE", "name": "Engineering"})
+		case strings.HasPrefix(r.URL.Path, "/wiki/rest/api/space"):
+			// Confluence Cloud removed the v1 space endpoints.
+			http.Error(w, `{"statusCode":410,"message":"Gone"}`, http.StatusGone)
+		case r.URL.Path == "/wiki/api/v2/spaces":
+			if keys := r.URL.Query().Get("keys"); keys != "" && keys != "SPACE" {
+				writeConfluenceJSON(t, w, map[string]any{"results": []map[string]any{}})
+				return
+			}
+			writeConfluenceJSON(t, w, map[string]any{"results": []map[string]any{{"id": "98305", "key": "SPACE", "name": "Engineering"}}})
+		case r.URL.Path == "/wiki/api/v2/pages/123":
+			writeConfluenceJSON(t, w, map[string]any{"id": "123", "title": "Page"})
+		case strings.HasPrefix(r.URL.Path, "/wiki/api/v2/pages/"):
+			http.Error(w, `{"errors":[{"status":404,"title":"Not Found"}]}`, http.StatusNotFound)
+		case r.URL.Path == "/wiki/api/v2/folders/777" || r.URL.Path == "/wiki/api/v2/folders/778":
+			writeConfluenceJSON(t, w, map[string]any{"id": strings.TrimPrefix(r.URL.Path, "/wiki/api/v2/folders/"), "type": "folder"})
+		case strings.HasPrefix(r.URL.Path, "/wiki/api/v2/folders/"):
+			http.Error(w, `{"errors":[{"status":404,"title":"Not Found"}]}`, http.StatusNotFound)
 		case r.URL.Path == "/wiki/rest/api/content/search":
 			cql := r.URL.Query().Get("cql")
 			switch {
+			case strings.Contains(cql, "type=page") && strings.Contains(cql, "ancestor='778'"):
+				writeConfluenceJSON(t, w, map[string]any{"results": []map[string]any{}})
 			case strings.Contains(cql, "type=page"):
 				writeConfluenceJSON(t, w, map[string]any{"results": []map[string]any{confluenceFixturePage()}})
 			case strings.Contains(cql, "type=comment"):
